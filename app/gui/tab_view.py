@@ -8,14 +8,16 @@
 from __future__ import annotations
 
 import queue
+import sqlite3
 import threading
 import traceback
 import tkinter as tk
 from tkinter import ttk
 
-from ..core import wsl
+from ..core import userdb, wsl
 from ..core.models import AuthFailed, NotRoot, SetupError
-from ..core.registry import BOOL, PASSWORD, Feature, Tab, validate_feature, validate_params
+from ..core.registry import (BOOL, PASSWORD, Feature, Tab, validate_feature, validate_params,
+                             validate_selection)
 from ..core.runner import Job, JobResult, run_job
 from ..core.security import Redactor
 from ..paths import DOCS_DIR
@@ -40,6 +42,7 @@ class TabView(ttk.Frame):
         self._queue: queue.Queue[tuple] = queue.Queue()  # сообщения из фонового потока
         self._running = False                            # идёт ли сейчас настройка
         self._redactor = Redactor()                      # маскирует пароли в журнале
+        self._instruction: dialogs.TextViewer | None = None  # открытое окно инструкции (если есть)
         self._supported = tab.id != "wsl" or wsl.is_windows()
 
         # Нижняя панель с кнопками - вне блоков, поэтому всегда на виду при любом размере окна.
@@ -80,10 +83,15 @@ class TabView(ttk.Frame):
         self.start_btn = ttk.Button(controls, text="▶  Начать настройку", style="Accent.TButton",
                                     command=self._on_start)
         self.start_btn.pack(side="left")
-        ttk.Button(controls, text="Очистить журнал", command=lambda: self.log.clear()).pack(side="left", padx=10)
+        ttk.Button(controls, text="Очистить журнал", command=lambda: self.log.clear()).pack(side="left", padx=(10, 0))
+        # Журнал целиком - в буфер обмена: удобно отправить текст ошибки, а не снимок экрана.
+        ttk.Button(controls, text="Копировать журнал", command=self._copy_log).pack(side="left", padx=10)
         if self.tab.id == "linux":
             ttk.Button(controls, text="Инструкция: пользователь root",
                        command=self._show_instruction).pack(side="left")
+        if self.tab.id == "wsl":
+            ttk.Button(controls, text="Сохранённые пользователи",
+                       command=self._show_users).pack(side="left")
         self.status = ttk.Label(controls, text="", style="Muted.TLabel")
         self.status.pack(side="left", padx=10)
 
@@ -133,7 +141,7 @@ class TabView(ttk.Frame):
         def work() -> None:
             installed, online = wsl.list_installed(), wsl.list_online()
             names = installed + [n for n in online if n not in installed]  # установленные - первыми
-            self._queue.put(("distros", names))
+            self._queue.put(("distros", names, installed))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -168,6 +176,8 @@ class TabView(ttk.Frame):
                     shown = "да" if value else "нет"
                 elif opt.kind == PASSWORD:
                     shown = "задан" if value else "—"
+                elif isinstance(value, (list, tuple)):
+                    shown = ", ".join(str(name) for name in value) if value else "—"
                 else:
                     shown = str(value) if value else "—"
                 lines.append(f"     • {opt.label}: {shown}")
@@ -194,12 +204,17 @@ class TabView(ttk.Frame):
         errors = validate_params(self.tab, params)
         for fid, values in selected.items():
             errors += validate_feature(by_id[fid], values)
+        errors += validate_selection(self.tab, selected)
         if errors:
             dialogs.error(self, "Проверьте данные", "Исправьте, пожалуйста:\n\n• " + "\n• ".join(errors))
             return
 
         # Окно подтверждения со списком выбранного.
-        if not dialogs.ask(self, "Подтверждение", "Будут выполнены следующие действия. Начать настройку?",
+        question = "Будут выполнены следующие действия. Начать настройку?"
+        if "wsl_remove" in selected:
+            question = ("Внимание: выбранные дистрибутивы WSL будут удалены безвозвратно. "
+                        "Продолжить?")
+        if not dialogs.ask(self, "Подтверждение", question,
                            yes="Начать", no="Отмена", details=self._describe(params, selected)):
             return
 
@@ -207,6 +222,7 @@ class TabView(ttk.Frame):
         self._redactor = Redactor(self._secrets(params, selected))
         self._set_running(True)
         self.log.append("info", "─" * 40)
+        write_log_line("info", f"Запуск настройки: вкладка «{self.tab.title}».")
         job = Job(self.tab.id, params, selected)
         threading.Thread(target=self._worker, args=(job,), daemon=True).start()
 
@@ -254,6 +270,18 @@ class TabView(ttk.Frame):
     # Забирает сообщения из очереди в главном потоке и обновляет интерфейс.
     # Tkinter нельзя трогать из других потоков, поэтому всё идёт через очередь.
     def _drain(self) -> None:
+        try:
+            self._process_queue()
+        finally:
+            # Следующий опрос планируется в любом случае: ошибка при обработке одного события
+            # не должна навсегда остановить журнал и оставить кнопку запуска заблокированной.
+            try:
+                self.after(POLL_MS, self._drain)
+            except tk.TclError:
+                pass  # окно уже закрыто - опрашивать больше нечего
+
+    # Разбирает всё, что накопилось в очереди: строки журнала и события.
+    def _process_queue(self) -> None:
         lines: list[tuple[str, str]] = []  # строки журнала копим и выводим разом - так быстрее
         events: list[tuple] = []
         try:
@@ -269,7 +297,7 @@ class TabView(ttk.Frame):
             self.log.append_many(lines)
         for kind, *payload in events:  # события после журнала: окно итога видит все строки
             if kind == "distros":
-                self._apply_distros(payload[0])
+                self._apply_distros(payload[0], payload[1] if len(payload) > 1 else None)
             elif kind == "done":
                 self._finish(payload[0])
             elif kind == "auth":
@@ -278,13 +306,17 @@ class TabView(ttk.Frame):
                 self._set_running(False)
                 self.log.append("err", payload[0])
                 dialogs.error(self, "Не удалось выполнить настройку", payload[0])
-        self.after(POLL_MS, self._drain)  # постоянный опрос: дёшево и не зависит от потоков
 
-    # Подставляет найденные дистрибутивы в выпадающий список.
-    def _apply_distros(self, names: list[str]) -> None:
+    # Подставляет найденные дистрибутивы в выпадающий список и в галочки удаления.
+    def _apply_distros(self, names: list[str], installed: list[str] | None = None) -> None:
         widget = self.param_widgets.get("distro")
         if widget and names:
             widget.set_choices(names)
+        row = self.rows.get("wsl_remove")
+        if row is not None and installed is not None:
+            target = row.option_widgets.get("distros")
+            if target is not None:
+                target.set_choices(list(installed))
 
     # Настройка завершена: итог в журнал и в окно (успех или список ошибок).
     def _finish(self, result: JobResult) -> None:
@@ -292,6 +324,7 @@ class TabView(ttk.Frame):
         done = sum(1 for _, ok, _ in result.steps if ok)
         total = len(result.steps)
         self.log.append("ok" if result.ok else "warn", f"Готово: успешно {done} из {total}.")
+        write_log_line("ok" if result.ok else "warn", f"Готово: успешно {done} из {total}.")
         # В окне показываем сообщение целиком: в нём может быть пошаговая инструкция.
         failed = [f"• {title}: {msg or 'ошибка'}" for title, ok, msg in result.steps if not ok]
         if result.ok:
@@ -300,9 +333,42 @@ class TabView(ttk.Frame):
             dialogs.error(self, "Завершено с ошибками",
                           f"Успешно: {done} из {total}. Подробности - в журнале.", "\n\n".join(failed))
 
+    # Копирует весь журнал в буфер обмена (пароли в нём уже замаскированы).
+    def _copy_log(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self.log.get_text())
+        # Короткое подтверждение в строке состояния; через 2,5 секунды возвращаем прежний текст,
+        # если за это время его не сменило что-то другое (например, начало настройки).
+        notice, previous = "Журнал скопирован в буфер обмена.", str(self.status.cget("text"))
+        self.status.configure(text=notice)
+        self.after(2500, lambda: str(self.status.cget("text")) == notice
+                   and self.status.configure(text=previous))
+
     # Открывает инструкцию по созданию пользователя с правами root (с кнопками копирования).
+    # Повторное нажатие не плодит окна: уже открытое окно просто выводится на передний план.
     def _show_instruction(self) -> None:
-        dialogs.TextViewer(self, "Как создать пользователя с правами root", DOCS_DIR / "ssh_root_user.md")
+        viewer = self._instruction
+        if viewer is not None and viewer.winfo_exists():
+            viewer.deiconify()
+            viewer.lift()
+            viewer.focus_force()
+            return
+        self._instruction = dialogs.TextViewer(self, "Как создать пользователя с правами root",
+                                               DOCS_DIR / "ssh_root_user.md")
+
+    # Показывает пользователей WSL, сохранённых в локальной базе data/users.db.
+    def _show_users(self) -> None:
+        try:
+            users = userdb.list_users()
+        except (sqlite3.Error, OSError) as exc:
+            dialogs.error(self, "Сохранённые пользователи", f"Не удалось прочитать базу данных: {exc}")
+            return
+        write_log_line("info", f"Открыт список сохранённых пользователей WSL: записей {len(users)}.")
+        dialogs.info(self, "Сохранённые пользователи",
+                     "Данные взяты из локальной базы data/users.db. Пароли хранятся в открытом "
+                     "виде - не передавайте эту папку посторонним.\n\n"
+                     "Выделите нужные строки и нажмите Ctrl+C, чтобы скопировать.",
+                     userdb.format_users(users))
 
     # Не удалось войти: предлагаем открыть инструкцию по созданию пользователя.
     def _on_auth_error(self, message: str) -> None:

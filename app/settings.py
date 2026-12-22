@@ -1,5 +1,5 @@
 # Сохранение последних введённых параметров (без паролей) в data/settings.json
-# и ведение дневного журнала работы в data/logs/.
+# и ведение дневного журнала работы в Logs/.
 #
 # Устойчивость к сбоям:
 #   * файл настроек пишется атомарно (сначала во временный файл, потом замена) -
@@ -93,13 +93,13 @@ def save_zoom(zoom: float) -> None:
     _write(data)
 
 
-# Дописывает строку в дневной журнал data/logs/ГГГГ-ММ-ДД.log.
+# Дописывает строку в дневной журнал Logs/ГГГГ-ММ-ДД.txt.
 # Строка уже должна быть очищена от секретов (см. core/security.Redactor).
 def write_log_line(level: str, text: str) -> None:
     try:
         ensure_data_dirs()
         now = datetime.now()
-        path = LOG_DIR / f"{now:%Y-%m-%d}.log"
+        path = LOG_DIR / f"{now:%Y-%m-%d}.txt"
         if path.exists() and path.stat().st_size > MAX_LOG_BYTES:
             return  # защита диска: «бесконечный» вывод не заполнит его журналом
         with path.open("a", encoding="utf-8") as fh:
@@ -113,7 +113,7 @@ def cleanup_old_logs(now: float | None = None) -> int:
     limit = (now if now is not None else time.time()) - LOG_KEEP_DAYS * 86400
     removed = 0
     try:
-        for path in LOG_DIR.glob("*.log"):
+        for path in LOG_DIR.glob("*.txt"):
             if path.stat().st_mtime < limit:
                 path.unlink()
                 removed += 1

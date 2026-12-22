@@ -7,6 +7,7 @@ from tkinter import ttk
 
 from . import theme
 from .instruction_parser import parse_instruction
+from .widgets import enable_copy
 
 # Значок и цвет для каждого вида сообщения.
 ICONS = {"info": ("ℹ", theme.ACCENT), "warn": ("⚠", theme.WARN), "error": ("✖", theme.ERR),
@@ -46,7 +47,9 @@ class Modal(tk.Toplevel):
         head.pack(fill="x")
         tk.Label(head, text=icon, fg=color, bg=theme.BG, font=(theme.UI_FAMILY, 24, "bold")).pack(
             side="left", anchor="n", padx=(0, 14))
-        ttk.Label(head, text=message, wraplength=460, justify="left").pack(side="left", fill="x")
+        # Ширина переноса растёт вместе с масштабом: крупный текст не сжимается в узкую колонку.
+        ttk.Label(head, text=message, wraplength=round(460 * theme.get_zoom()),
+                  justify="left").pack(side="left", fill="x")
 
         # Детали (например, список выбранных функций) - в прокручиваемом поле.
         if details:
@@ -59,6 +62,7 @@ class Modal(tk.Toplevel):
             text.configure(yscrollcommand=bar.set)
             text.insert("1.0", details)
             text.configure(state="disabled")
+            enable_copy(text)  # текст ошибки можно выделить и скопировать (Ctrl+C)
             bar.pack(side="right", fill="y")
             text.pack(side="left", fill="both", expand=True)
 
@@ -142,6 +146,7 @@ class TextViewer(tk.Toplevel):
                                 lmargin1=14, lmargin2=14, spacing1=1, spacing3=1)
         self._render()
         self.text.configure(state="disabled")
+        enable_copy(self.text)
 
         # Нижняя панель: копирование всей инструкции и закрытие.
         row = ttk.Frame(self)

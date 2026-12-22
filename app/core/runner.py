@@ -5,10 +5,11 @@
 """
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass, field
 
 from ..paths import KNOWN_HOSTS_FILE
-from . import wsl
+from . import userdb, wsl
 from .context import Context, LogFunc
 from .distro import FAMILY_TITLES, detect_os
 from .executor import Executor, SSHExecutor, WSLExecutor
@@ -63,7 +64,11 @@ def _run_services(ctx: Context, job: Job, result: JobResult, titles: dict[str, s
 # Точка входа ядра: выбирает сценарий по вкладке.
 def run_job(job: Job, log: LogFunc) -> JobResult:
     """Выполняет задачу. Бросает AuthFailed/NotRoot/ConnectionFailed при проблемах с подключением."""
-    return _run_linux(job, log) if job.tab == "linux" else _run_wsl(job, log)
+    if job.tab == "linux":
+        return _run_linux(job, log)
+    if "wsl_remove" in job.features:
+        return _run_wsl_remove(job, log)
+    return _run_wsl(job, log)
 
 
 # ---------------------------------------------------------------- Linux (SSH)
@@ -100,6 +105,34 @@ def _run_linux(job: Job, log: LogFunc) -> JobResult:
 
 
 # ---------------------------------------------------------------- WSL
+# Сохраняет данные созданного WSL-пользователя в локальную базу (data/users.db).
+# Ошибка базы не отменяет создание пользователя: в журнал пишется предупреждение.
+def _remember_wsl_user(ctx: Context, distro: str, opts: dict) -> None:
+    """Запоминает логин, пароль и sudo созданного пользователя WSL."""
+    name = opts["username"].strip()
+    try:
+        userdb.save_user(distro, name, opts["password"], bool(opts.get("sudo", True)))
+    except (sqlite3.Error, OSError) as exc:
+        ctx.warn(f"Пользователь {name} создан, но не сохранён в локальной базе: {exc}")
+        return
+    ctx.ok(f"Пользователь {name} сохранён в локальной базе данных (data/users.db).")
+
+
+# Удаление выбранных пользователем дистрибутивов WSL (и, по флажку, самой WSL).
+def _run_wsl_remove(job: Job, log: LogFunc) -> JobResult:
+    """Удаляет выбранные дистрибутивы по очереди; итог - отдельным шагом."""
+    titles, result = _titles(), JobResult()
+    opts = job.features["wsl_remove"]
+    try:
+        wsl.remove_distributions(log, list(opts.get("distros") or []),
+                                 bool(opts.get("remove_wsl")))
+        result.steps.append((titles["wsl_remove"], True, ""))
+    except StepFailed as exc:
+        log("err", f"{titles['wsl_remove']}: {exc}")
+        result.steps.append((titles["wsl_remove"], False, str(exc)))
+    return result
+
+
 def _run_wsl(job: Job, log: LogFunc) -> JobResult:
     titles, result = _titles(), JobResult()
     distro = job.params["distro"].strip()
@@ -121,9 +154,14 @@ def _run_wsl(job: Job, log: LogFunc) -> JobResult:
         return result
     if not wsl.is_windows():
         raise ConnectionFailed("WSL доступен только в Windows.")
-    if distro not in wsl.list_installed():
+    if not wsl.is_installed(distro):
         raise ConnectionFailed(f"Дистрибутив «{distro}» не установлен. Включите функцию "
                                "«Установка WSL и дистрибутива» или выберите установленный.")
+
+    # В WSL 1 нет systemd - ни включить его, ни запускать службы там нельзя.
+    needs_systemd = any(f in feats for f in ("wsl_systemd", *SERVICES))
+    if needs_systemd and wsl.distro_version(distro) == "1":
+        raise SetupError(wsl.wsl1_message(distro))
 
     # Дальше работаем внутри выбранного дистрибутива от имени root.
     executor: Executor = WSLExecutor(distro)
@@ -133,23 +171,36 @@ def _run_wsl(job: Job, log: LogFunc) -> JobResult:
     ctx = Context(executor, os_info, log, is_wsl=True)
 
     # Настройки wsl.conf применяются только после перезапуска дистрибутива.
-    restart_needed = False
+    systemd_feature = "wsl_systemd" in feats
+    systemd_failed = False
     for fid in ("wsl_user", "wsl_systemd"):
         if fid not in feats:
             continue
         try:
             if fid == "wsl_user":
                 o = feats[fid]
-                wsl.create_user(ctx, o["username"].strip(), o["password"])
+                wsl.create_user(ctx, o["username"].strip(), o["password"],
+                                sudo=bool(o.get("sudo", True)))
+                _remember_wsl_user(ctx, distro, o)
             else:
-                restart_needed = wsl.enable_systemd(ctx)
+                wsl.enable_systemd(ctx)
             result.steps.append((titles[fid], True, ""))
         except StepFailed as exc:
             ctx.err(f"{titles[fid]}: {exc}")
             result.steps.append((titles[fid], False, str(exc)))
+            if fid == "wsl_systemd":
+                systemd_failed = True
+
+    # Службам в WSL нужен работающий systemd. Если его не включили флажком - включаем сами,
+    # перезапускаем дистрибутив и ждём, пока systemd закончит загрузку, ДО установки служб.
+    if needs_systemd and not systemd_failed and not wsl.systemd_running(ctx):
+        if not systemd_feature:
+            ctx.warn("Для работы служб в WSL нужен systemd - включаю его автоматически…")
+            wsl.enable_systemd(ctx)
+        wsl.restart_distro(ctx, distro)
+        if not wsl.wait_systemd(ctx):
+            raise StepFailed("systemd не запустился в WSL. Выполните в PowerShell wsl --shutdown, "
+                             "запустите дистрибутив и повторите настройку.")
 
     _run_services(ctx, job, result, titles)
-    # Перезапуск - в самом конце, чтобы не прервать установку сервисов.
-    if restart_needed:
-        wsl.restart_distro(ctx, distro)
     return result

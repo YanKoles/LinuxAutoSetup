@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import settings
+from app import paths, settings
 from app.core.registry import (DATABASE, LINUX_TAB, WSL_TAB, validate_feature,
                                validate_params)
 from app.core.security import MASK, MAX_SECRET, Redactor, check_text, has_control_chars
@@ -82,7 +82,7 @@ class SettingsRobustness(unittest.TestCase):
         folder = Path(self.tmp.name)
         self.file = folder / "settings.json"
         self.patches = [mock.patch.object(settings, "SETTINGS_FILE", self.file),
-                        mock.patch.object(settings, "LOG_DIR", folder / "logs"),
+                        mock.patch.object(settings, "LOG_DIR", folder / "Logs"),
                         mock.patch.object(settings, "ensure_data_dirs", lambda: None)]
         for p in self.patches:
             p.start()
@@ -114,17 +114,28 @@ class SettingsRobustness(unittest.TestCase):
         self.assertEqual(list(self.file.parent.glob("*.tmp")), [])  # временный файл не остался
 
     def test_old_logs_are_removed(self):
-        logs = Path(self.tmp.name) / "logs"
+        logs = Path(self.tmp.name) / "Logs"
         logs.mkdir()
-        old, new = logs / "2020-01-01.log", logs / "today.log"
+        old, new = logs / "2020-01-01.txt", logs / "today.txt"
         old.write_text("x")
         new.write_text("y")
         import os
         import time
-        os.utime(old, (time.time() - 40 * 86400,) * 2)
+        long_ago = time.time() - 40 * 86400
+        os.utime(old, (long_ago, long_ago))
         self.assertEqual(settings.cleanup_old_logs(), 1)
         self.assertFalse(old.exists())
         self.assertTrue(new.exists())
+
+    def test_log_file_is_txt_in_logs_folder(self):
+        logs = Path(self.tmp.name) / "Logs"
+        logs.mkdir()
+        settings.write_log_line("info", "проверка журнала")
+        files = list(logs.glob("*.txt"))
+        self.assertEqual(len(files), 1, files)
+        self.assertTrue(files[0].name.endswith(".txt"))
+        self.assertIn("[info] проверка журнала", files[0].read_text(encoding="utf-8"))
+        self.assertEqual(paths.LOG_DIR, paths.APP_ROOT / "Logs")
 
 
 class SingleInstanceLock(unittest.TestCase):

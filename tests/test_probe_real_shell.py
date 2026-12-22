@@ -60,7 +60,9 @@ class AutoupdateIntervalRealShell(unittest.TestCase):
         pm = get_package_manager("debian")
         text = (TEMPLATE.replace("@ID@", "t").replace("@HOURS@", "24")
                 .replace("@REFRESH@", pm.refresh()).replace("@UPGRADE@", pm.upgrade(["nginx"])))
-        inner = re.search(r"<<'LAS_EOF_SCRIPT'\n(.*?)\nLAS_EOF_SCRIPT", text, re.S).group(1)
+        found = re.search(r"<<'LAS_EOF_SCRIPT'\n(.*?)\nLAS_EOF_SCRIPT", text, re.S)
+        assert found is not None, "в шаблоне автообновления нет вложенного скрипта"
+        inner = found.group(1)
         stamp = f"{tmp}/stamp"
         return inner.replace("/var/lib/las-autoupdate-t.stamp", stamp), stamp, f"{tmp}/calls"
 

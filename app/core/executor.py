@@ -167,12 +167,16 @@ def _make_askpass_wrapper(folder: Path) -> Path:
     return wrapper
 
 
-# Интерпретатор Python для askpass: у pythonw.exe нет stdout, поэтому берём python.exe рядом.
-def _askpass_python() -> str:
+# Что запускать в роли askpass: (программа, аргумент).
+#   * из .exe - сам LinuxAutoSetup.exe с ключом --askpass;
+#   * из исходников - python.exe (у pythonw.exe нет stdout) и скрипт askpass.py.
+def _askpass_command() -> tuple[str, str]:
+    if getattr(sys, "frozen", False):
+        return sys.executable, "--askpass"
     python = Path(sys.executable)
     if python.name.lower() == "pythonw.exe":
         python = python.with_name("python.exe")
-    return str(python)
+    return str(python), str(Path(__file__).with_name("askpass.py"))
 
 
 # Исполнитель по SSH: использует системный клиент ssh, пароль подставляется через SSH_ASKPASS.
@@ -211,10 +215,10 @@ class SSHExecutor(Executor):
         if self.creds.password:
             if self._askpass is None:
                 self._askpass = _make_askpass_wrapper(Path(self._tmp.name))
+            askpass_program, askpass_arg = _askpass_command()
             env.update(SSH_ASKPASS=str(self._askpass), SSH_ASKPASS_REQUIRE="force",
                        DISPLAY=env.get("DISPLAY", "las:0"),
-                       LAS_PY=_askpass_python(),
-                       LAS_ASKPASS_SCRIPT=str(Path(__file__).with_name("askpass.py")),
+                       LAS_PY=askpass_program, LAS_ASKPASS_SCRIPT=askpass_arg,
                        LAS_SSH_PASSWORD=self.creds.password)
         return env
 

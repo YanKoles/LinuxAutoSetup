@@ -92,9 +92,11 @@ def _write_ssh_config(ctx: Context, creds: SSHCredentials, key: Path) -> None:
     if re.search(rf"^Host\s+{re.escape(alias)}\s*$", existing, re.MULTILINE):
         ctx.info(f"В {config} уже есть запись «{alias}».")
         return
+    # Путь к ключу - с прямыми слэшами: в кавычках ssh_config обратный слэш - знак экранирования,
+    # и сетевой путь, начинающийся с двух обратных слэшей, испортился бы; OpenSSH в Windows понимает «/».
     block = (f"\n# Создано LinuxAutoSetup\nHost {alias}\n    HostName {creds.host}\n"
              f"    User {creds.user}\n    Port {creds.port}\n"
-             f'    IdentityFile "{key}"\n    IdentitiesOnly yes\n')
+             f'    IdentityFile "{key.as_posix()}"\n    IdentitiesOnly yes\n')
     with config.open("a", encoding="utf-8") as fh:
         fh.write(block)
     ctx.ok(f"Добавлен псевдоним: теперь можно подключаться командой «ssh {alias}».")

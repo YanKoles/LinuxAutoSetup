@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from .security import MAX_HOST, MAX_SECRET, MAX_TEXT, MAX_USER, check_text
 
 # Виды полей ввода для опций.
-BOOL, TEXT, PASSWORD, CHOICE, INTERVAL = "bool", "text", "password", "choice", "interval"
+BOOL, TEXT, PASSWORD, CHOICE, INTERVAL, MULTI = "bool", "text", "password", "choice", "interval", "multi"
 
 # Единицы интервала автообновления -> количество часов в одной единице.
 INTERVAL_UNITS = {"часы": 1, "дни": 24, "недели": 168}
@@ -135,22 +135,49 @@ WSL_SETUP = Feature(
     "wsl_setup", "Установка WSL и дистрибутива",
     "Проверяет, установлен ли WSL, и устанавливает его при необходимости, затем ставит "
     "выбранный дистрибутив и версию Linux (список выше). Нужны Windows 10/11 и запуск от имени "
-    "администратора. Если установка не удалась, программа покажет, какие компоненты Windows "
+    "администратора. Для systemd и служб нужен WSL 2: если дистрибутив установлен в WSL 1, "
+    "программа переведёт его в WSL 2. Если установка не удалась, программа покажет, какие компоненты Windows "
     "(«Платформа виртуальной машины», «Подсистема Windows для Linux») нужно включить вручную.",
     (Option("wsl_version", "Версия WSL", CHOICE, "2", ("2", "1")),),
 )
 WSL_USER = Feature(
     "wsl_user", "Пользователь WSL",
-    "Создаёт в дистрибутиве пользователя с паролем, добавляет его в группу sudo/wheel и "
-    "назначает пользователем по умолчанию (через /etc/wsl.conf). Пароль не сохраняется.",
-    (Option("username", "Имя пользователя", TEXT, ""),
+    "Создаёт в дистрибутиве пользователя с паролем, по флажку добавляет его в группу sudo/wheel и "
+    "назначает пользователем по умолчанию (через /etc/wsl.conf). В имени допустимы латинские "
+    "буквы в любом регистре и кириллица. Логин, пароль и признак sudo сохраняются в локальной "
+    "базе данных (data/users.db) - их можно посмотреть кнопкой «Сохранённые пользователи».",
+    (Option("username", "Имя пользователя", TEXT, "",
+            help="Латинские буквы в любом регистре или кириллица, цифры, «_» и «-». "
+                 "Первый символ - буква или «_», не длиннее 32 символов."),
      Option("password", "Пароль пользователя", PASSWORD, ""),
-     Option("confirm", "Подтверждение пароля", PASSWORD, "")),
+     Option("confirm", "Подтверждение пароля", PASSWORD, ""),
+     Option("sudo", "Выдать права sudo", BOOL, True,
+            help="Добавит пользователя в группу sudo (Debian/Ubuntu) или wheel (AlmaLinux и др.). "
+                 "Снимите флажок, если права администратора не нужны.")),
 )
 WSL_SYSTEMD = Feature(
     "wsl_systemd", "Включить systemd",
     "Включает systemd в /etc/wsl.conf, чтобы службы (nginx, docker, БД…) запускались как "
-    "в обычном Linux. Вступает в силу после перезапуска дистрибутива - программа сделает это сама.",
+    "в обычном Linux. Нужен WSL 2. Если выбраны службы, а systemd ещё не включён, программа "
+    "включит его сама, перезапустит дистрибутив и дождётся загрузки systemd.",
+)
+# Удаление дистрибутивов WSL (по выбору, по очереди) и, по флажку, самой WSL.
+WSL_REMOVE = Feature(
+    "wsl_remove", "Удаление WSL и дистрибутивов",
+    "Безвозвратно удаляет отмеченные установленные дистрибутивы WSL (wsl --unregister) по очереди, "
+    "со всеми файлами и данными. Если установлен флажок «Удалить WSL полностью», сначала удаляются "
+    "все установленные дистрибутивы, а затем сама подсистема WSL (wsl --uninstall). Нельзя "
+    "совмещать с другими функциями вкладки. Сохранённые в локальной базе логины и пароли "
+    "удалённых дистрибутивов удаляются.",
+    (Option("distros", "Какие дистрибутивы удалить", MULTI, (),
+            help="Отметьте один или несколько установленных дистрибутивов. Они будут удалены по "
+                 "очереди, в порядке списка. Данные дистрибутивов восстановить нельзя."),
+     Option("remove_wsl", "Удалить WSL полностью (все дистрибутивы, затем wsl --uninstall)",
+            BOOL, False,
+            help="Сначала будут удалены ВСЕ установленные дистрибутивы по очереди (выбор выше "
+                 "станет неважен), затем выполнится wsl --uninstall. Компоненты Windows "
+                 "«Подсистема Windows для Linux» и «Платформа виртуальной машины» при необходимости "
+                 "отключаются вручную в «Компонентах Windows».")),
 )
 # В WSL те же сервисы; у Nginx оставляем только флажок файрвола (extra-опции без «firewall» не нужны).
 WSL_SERVICES = (
@@ -163,7 +190,7 @@ WSL_SERVICES = (
 WSL_TAB = Tab(
     "wsl", "WSL",
     params=(Option("distro", "Дистрибутив и версия Linux", CHOICE, "Ubuntu"),),
-    features=(WSL_SETUP, WSL_USER, WSL_SYSTEMD, *WSL_SERVICES),
+    features=(WSL_SETUP, WSL_USER, WSL_SYSTEMD, WSL_REMOVE, *WSL_SERVICES),
 )
 
 TABS = (LINUX_TAB, WSL_TAB)
@@ -243,8 +270,11 @@ def validate_feature(feature: Feature, opts: dict) -> list[str]:
     if opts.get("autoupdate") and parse_interval_hours(opts.get("interval", "")) is None:
         errors.append(f"{title}: интервал автообновления - целое число от 1 до "
                       f"{MAX_INTERVAL_VALUE} и единица (часы, дни или недели).")
-    if feature.id == "docker" and opts.get("user") and not USER_RE.match(opts["user"].strip()):
-        errors.append(f"{title}: некорректное имя пользователя.")
+    if feature.id == "docker" and opts.get("user"):
+        from .wsl import USER_RE as WSL_USER_RE
+        if not (USER_RE.match(opts["user"].strip()) or WSL_USER_RE.match(opts["user"].strip())):
+            errors.append(f"{title}: некорректное имя пользователя (латиница в любом регистре, "
+                          "кириллица, цифры, «_» и «-»).")
     if feature.id == "certbot":
         domain, email = (opts.get("domain") or "").strip(), (opts.get("email") or "").strip()
         if bool(domain) != bool(email):
@@ -258,4 +288,33 @@ def validate_feature(feature: Feature, opts: dict) -> list[str]:
         err = validate_user(opts.get("username", ""), opts.get("password", ""), opts.get("confirm", ""))
         if err:
             errors.append(f"{title}: {err}")
+    if feature.id == "wsl_remove":
+        chosen = opts.get("distros") or []
+        if not isinstance(chosen, (list, tuple)):
+            errors.append(f"{title}: некорректный список дистрибутивов.")
+        elif any(not isinstance(name, str) or not DISTRO_RE.match(name) for name in chosen):
+            errors.append(f"{title}: некорректное имя дистрибутива.")
+        elif not chosen and not opts.get("remove_wsl"):
+            errors.append(f"{title}: отметьте хотя бы один установленный дистрибутив WSL или "
+                          "включите флажок «Удалить WSL полностью».")
+    return errors
+
+
+# Проверки сочетаний выбранных функций (то, что нельзя проверить по одному полю).
+def validate_selection(tab: Tab, selected: dict[str, dict]) -> list[str]:
+    """Проверяет несовместимые сочетания функций; пустой список - всё хорошо."""
+    if tab.id != "wsl":
+        return []
+    errors: list[str] = []
+    # Удаление дистрибутивов нельзя смешивать с установкой и настройкой: это
+    # противоречивые действия, а порядок выполнения был бы неочевидным.
+    if "wsl_remove" in selected and len(selected) > 1:
+        errors.append("«Удаление WSL и дистрибутивов» нельзя совмещать с другими функциями "
+                      "вкладки WSL - включите только её.")
+    # В WSL 1 нет systemd: включение systemd и службы с ним не заработают.
+    setup = selected.get("wsl_setup") or {}
+    service_ids = {f.id for f in SERVICE_FEATURES}
+    if setup.get("wsl_version") == "1" and ("wsl_systemd" in selected or service_ids & set(selected)):
+        errors.append("WSL 1 не поддерживает systemd и службы. Выберите «Версия WSL» = 2 в функции "
+                      "«Установка WSL и дистрибутива» - программа переведёт дистрибутив в WSL 2.")
     return errors

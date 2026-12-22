@@ -7,11 +7,18 @@ import textwrap
 import tkinter as tk
 from tkinter import ttk
 
-from ..core.registry import BOOL, CHOICE, INTERVAL, PASSWORD, Feature, Option
+from ..core.registry import BOOL, CHOICE, INTERVAL, MULTI, PASSWORD, Feature, Option
 from . import theme
 
 # События, открывающие контекстное меню (на macOS - ещё Ctrl+клик).
 CONTEXT_EVENTS = ("<Button-3>", "<Control-Button-1>") if sys.platform == "darwin" else ("<Button-3>",)
+
+
+# Разрешает копировать текст из поля «только для чтения» (журнал, инструкция, детали ошибки).
+# Заблокированное поле Text не получает фокус по щелчку, и Ctrl+C в нём не работает -
+# поэтому по щелчку мыши фокус передаётся полю явно.
+def enable_copy(text: tk.Text) -> None:
+    text.bind("<Button-1>", lambda _e: text.focus_set(), add="+")
 
 
 # Всплывающая подсказка: появляется, если курсор постоял над виджетом.
@@ -99,6 +106,17 @@ class OptionWidget:
                                    state="normal" if editable_choice else "readonly", width=width)
                 box.pack(anchor="w", fill="x", pady=(2, 0))
                 self.inputs.append(box)
+            elif option.kind == MULTI:
+                # Несколько галочек: список вариантов приходит динамически (дистрибутивы WSL).
+                self.var = tk.StringVar(value="")
+                self.multi_vars: dict[str, tk.BooleanVar] = {}
+                self._multi_checks: list[ttk.Checkbutton] = []
+                self._multi_box = ttk.Frame(self.frame, style="Card.TFrame")
+                self._multi_box.pack(anchor="w", fill="x", pady=(2, 0))
+                self._multi_empty = ttk.Label(self._multi_box,
+                                              text="Установленные дистрибутивы не найдены.",
+                                              style="Card.TLabel")
+                self._multi_empty.pack(anchor="w")
             else:
                 self.var = tk.StringVar(value=str(option.default))
                 entry = ttk.Entry(self.frame, textvariable=self.var, width=width,
@@ -125,7 +143,9 @@ class OptionWidget:
 
     # Текущее значение: bool для флажка, строка для остальных (интервал - «2 дни»).
     @property
-    def value(self) -> bool | str:
+    def value(self) -> bool | str | list[str]:
+        if self.option.kind == MULTI:
+            return [name for name, var in self.multi_vars.items() if var.get()]
         if self.option.kind == INTERVAL:
             return f"{self.num_var.get().strip()} {self.unit_var.get()}"
         raw = self.var.get()
@@ -138,6 +158,30 @@ class OptionWidget:
         for widget in self.inputs:
             if isinstance(widget, ttk.Combobox):
                 widget.configure(values=values)
+        if self.option.kind == MULTI:
+            self._rebuild_multi(values)
+
+    # Перестраивает галочки MULTI под новый список; уже отмеченные варианты сохраняются.
+    def _rebuild_multi(self, values: list[str]) -> None:
+        checked = set(self.value)
+        old_checks = self._multi_checks
+        self.inputs = [w for w in self.inputs if w not in old_checks]
+        for check in old_checks:
+            check.destroy()
+        self._multi_checks = []
+        self.multi_vars = {}
+        for name in values:
+            var = tk.BooleanVar(value=name in checked)
+            check = ttk.Checkbutton(self._multi_box, text=name, variable=var,
+                                    style="Card.TCheckbutton")
+            check.pack(anchor="w")
+            self._multi_checks.append(check)
+            self.multi_vars[name] = var
+            self.inputs.append(check)
+        if values:
+            self._multi_empty.pack_forget()
+        else:
+            self._multi_empty.pack(anchor="w")
 
     # Включает или блокирует поля ввода (для зависимых опций).
     def set_enabled(self, enabled: bool) -> None:
@@ -284,6 +328,7 @@ class LogView(ttk.Frame):
         self.text.pack(side="left", fill="both", expand=True)
         for level, color in self.COLORS.items():
             self.text.tag_configure(level, foreground=color)
+        enable_copy(self.text)
 
     # Добавляет строку заданного уровня (info, ok, warn, err, out) и прокручивает вниз.
     def append(self, level: str, line: str) -> None:
@@ -301,6 +346,10 @@ class LogView(ttk.Frame):
             self.text.delete("1.0", f"{extra + 1}.0")
         self.text.configure(state="disabled")
         self.text.see("end")
+
+    # Весь текст журнала (для кнопки «Копировать журнал»).
+    def get_text(self) -> str:
+        return self.text.get("1.0", "end-1c")
 
     # Очищает журнал.
     def clear(self) -> None:

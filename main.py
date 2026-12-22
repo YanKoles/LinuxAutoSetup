@@ -2,6 +2,7 @@
 
 Запуск:  python main.py            (или run.bat / run.sh)
 Ключи:   --native-frame            использовать системную рамку окна
+         --askpass                 служебный: выдать пароль для ssh (вызывает сам ssh)
          --custom-frame            принудительно использовать собственную рамку
 """
 from __future__ import annotations
@@ -13,7 +14,7 @@ import traceback
 MIN_PYTHON = (3, 10)
 
 
-# Последний рубеж: любая непойманная ошибка записывается в журнал data/logs/,
+# Последний рубеж: любая непойманная ошибка записывается в журнал Logs/,
 # чтобы её можно было разобрать, даже если окно уже закрылось.
 def _log_crash(exc_type, exc, tb) -> None:
     try:
@@ -21,7 +22,8 @@ def _log_crash(exc_type, exc, tb) -> None:
         write_log_line("crash", "".join(traceback.format_exception(exc_type, exc, tb)))
     except Exception:
         pass
-    sys.__excepthook__(exc_type, exc, tb)
+    if sys.stderr is not None:  # в .exe без консоли stderr нет
+        sys.__excepthook__(exc_type, exc, tb)
 
 
 # Показывает простое окно с сообщением (до создания главного окна).
@@ -37,6 +39,12 @@ def _show_message(title: str, text: str) -> None:
 # Проверяет окружение (версия Python, наличие tkinter, единственная копия) и запускает окно.
 # Возвращает код выхода процесса: 0 - всё хорошо, 1 - нельзя запустить.
 def main() -> int:
+    # Режим помощника пароля SSH: .exe запущен самим ssh (через SSH_ASKPASS) -
+    # печатаем пароль и выходим, окно не создаём (см. app/core/askpass.py).
+    if sys.argv[1:2] == ["--askpass"]:
+        from app.core.askpass import print_password
+        print_password()
+        return 0
     if sys.version_info < MIN_PYTHON:
         sys.stderr.write(f"Нужен Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} или новее "
                          f"(у вас {sys.version.split()[0]}).\n")
@@ -58,9 +66,16 @@ def main() -> int:
     from app.single_instance import SingleInstance
 
     sys.excepthook = _log_crash
-    # Создаём папку data (настройки, журналы, ключи SSH) рядом с программой
-    # и удаляем журналы старше 30 дней.
-    ensure_data_dirs()
+    # Создаём папки data (настройки, ключи SSH) и Logs (журналы) рядом с программой
+    # и удаляем журналы старше 30 дней. Если папка программы недоступна для записи
+    # (диск «только для чтения», Program Files без прав) - объясняем, что делать.
+    try:
+        ensure_data_dirs()
+    except OSError as exc:
+        _show_message("Linux AutoSetup", "Не удаётся создать папки data и Logs рядом с программой:\n"
+                                         f"{exc}\n\nПеренесите папку программы туда, где у вас есть "
+                                         "право записи (например, в «Документы»), и запустите снова.")
+        return 1
     cleanup_old_logs()
 
     # Вторая копия программы не запускается: она мешала бы первой.

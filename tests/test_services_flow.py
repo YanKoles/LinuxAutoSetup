@@ -44,7 +44,7 @@ class InstallDecisions(unittest.TestCase):
         # если первого варианта пакета нет в репозитории - берём следующий (docker-ce -> docker -> moby-engine)
         ex = ScriptedExecutor([("info docker-ce", 1, ""), ("info docker ", 1, "")])
         ctx, _ = make_ctx(ex, "rhel")
-        SERVICES["docker"]().run(ctx, {})
+        service_class("docker", {})().run(ctx, {})
         self.assertTrue(ex.ran("install -y moby-engine"))
         self.assertFalse(ex.ran("install -y docker-ce"))
 
@@ -57,20 +57,20 @@ class InstallDecisions(unittest.TestCase):
     def test_docker_uses_official_script_when_repo_has_no_docker(self):
         ex = ScriptedExecutor([("rpm -q", 1, ""), ("info", 1, "")])
         ctx, _ = make_ctx(ex, "rhel")
-        SERVICES["docker"]().run(ctx, {})
+        service_class("docker", {})().run(ctx, {})
         self.assertTrue(ex.ran("get.docker.com"))
 
     def test_certbot_adds_epel_on_rhel_clones_only(self):
         ctx_rhel_ex = ScriptedExecutor()
         ctx, _ = make_ctx(ctx_rhel_ex, "rhel")
         ctx.os = type(ctx.os)("rocky", ("rhel",), "Rocky", "9", "rhel")
-        SERVICES["certbot"]().run(ctx, {})
+        service_class("certbot", {})().run(ctx, {})
         self.assertTrue(ctx_rhel_ex.ran("epel-release"))
 
         fedora_ex = ScriptedExecutor()
         ctx, _ = make_ctx(fedora_ex, "rhel")
         ctx.os = type(ctx.os)("fedora", (), "Fedora", "40", "rhel")
-        SERVICES["certbot"]().run(ctx, {})
+        service_class("certbot", {})().run(ctx, {})
         self.assertFalse(fedora_ex.ran("epel-release"))
 
 

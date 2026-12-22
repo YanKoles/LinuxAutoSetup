@@ -6,15 +6,15 @@
 #     «свернуть», «развернуть», «закрыть» - в том же порядке и виде, что в окнах Windows;
 #   * восемь тонких «захватов» по краям и углам окна - за них окно растягивается мышью;
 #   * перетаскивание окна за заголовок, двойной щелчок по заголовку - развернуть/вернуть.
-# На системах, где своя рамка работает плохо (macOS, Wayland), включается обычная рамка
-# ОС (кнопки тогда рисует сама система, а в нашей строке остаются только название и масштаб).
-# Принудительно: ключ --native-frame или --custom-frame при запуске.
+# Своя рамка по умолчанию включается только в Windows. В Linux и macOS используется обычная
+# рамка ОС (кнопки рисует сама система, а в нашей строке остаются название и масштаб):
+# там окно без рамки у многих оконных менеджеров не получает ввод с клавиатуры, а в Wayland
+# его нельзя двигать. Принудительно: ключ --native-frame или --custom-frame при запуске.
 #
 # Масштаб интерфейса меняется: кнопками A−/A+, клавишами Ctrl + «+» / «−» / «0»
 # и Ctrl + колесо мыши. Выбранный масштаб запоминается между запусками.
 from __future__ import annotations
 
-import os
 import sys
 import traceback
 import tkinter as tk
@@ -51,10 +51,10 @@ def use_custom_frame(argv: list[str]) -> bool:
         return False
     if "--custom-frame" in argv:
         return True
-    if sys.platform == "darwin":
-        return False
-    # В Wayland окно без рамки нельзя двигать и растягивать - берём системную рамку.
-    return not (sys.platform.startswith("linux") and os.environ.get("XDG_SESSION_TYPE") == "wayland")
+    # Своя рамка проверена и надёжно работает в Windows. В Linux окно без рамки у многих
+    # оконных менеджеров не получает фокус клавиатуры (в поля нельзя печатать), в Wayland
+    # его нельзя двигать, в macOS кнопки окна по правилам системы слева - там рамка системная.
+    return sys.platform == "win32"
 
 
 # Плоская кнопка в строке заголовка: подсвечивается при наведении, как в Windows.
@@ -163,9 +163,11 @@ class MainWindow(tk.Tk):
         self._apply_zoom_to_window()
         # Окно растёт/уменьшается вместе с интерфейсом (если не развёрнуто).
         if not self._maximized and self.state() != "zoomed":
-            w, h = self.winfo_width(), self.winfo_height()
             ratio = new / old
-            self.geometry(f"{max(round(w * ratio), 1)}x{max(round(h * ratio), 1)}")
+            # ...но не больше экрана: иначе при 200% кнопки окна уехали бы за его край.
+            w = min(round(self.winfo_width() * ratio), self.winfo_screenwidth())
+            h = min(round(self.winfo_height() * ratio), self.winfo_screenheight())
+            self.geometry(f"{max(w, 1)}x{max(h, 1)}")
         save_zoom(new)
 
     # Меняет масштаб на delta (например, +0.1 = на 10 процентных пунктов).
@@ -323,10 +325,19 @@ class MainWindow(tk.Tk):
             self.overrideredirect(False)
         self.iconify()
 
-    # После разворачивания из панели задач снова убираем системную рамку.
+    # Окно снова показано (развернули из панели задач): пора вернуть вид без системной рамки.
+    # Если рамки и так нет (первый показ, наш собственный перепоказ) - делать нечего.
     def _on_map(self, event: tk.Event) -> None:
-        if event.widget is self and self.custom_frame and self.state() == "normal":
-            self.after(10, lambda: self.overrideredirect(True))
+        if event.widget is self and self.custom_frame and not self.overrideredirect():
+            self.after(10, self._restore_frameless)
+
+    # Убирает системную рамку после разворачивания и возвращает окно на панель задач.
+    # Состояние проверяется ещё раз: за 10 мс окно могли снова свернуть.
+    def _restore_frameless(self) -> None:
+        if self.state() != "normal" or self.overrideredirect():
+            return
+        self.overrideredirect(True)
+        self._show_in_taskbar()  # при смене рамки Windows сбрасывает стиль «окно приложения»
 
     # Windows: окно без рамки по умолчанию не попадает в панель задач - исправляем стилем окна.
     def _show_in_taskbar(self) -> None:
@@ -345,14 +356,14 @@ class MainWindow(tk.Tk):
             pass  # панель задач - удобство, без неё программа работает
 
     # Любая ошибка в обработчике кнопки/события не должна «молча» ломать окно:
-    # полный след пишем в журнал data/logs/, пользователю - понятное сообщение.
+    # полный след пишем в журнал Logs/, пользователю - понятное сообщение.
     # (Tkinter вызывает этот метод вместо печати ошибки в консоль.)
     def report_callback_exception(self, exc, val, tb) -> None:  # type: ignore[override]
         write_log_line("crash", "".join(traceback.format_exception(exc, val, tb)))
         try:
             dialogs.error(self, "Внутренняя ошибка",
                           "Что-то пошло не так. Программа продолжит работу; подробности записаны "
-                          "в журнал в папке data/logs.", f"{exc.__name__}: {val}")
+                          "в журнал в папке Logs.", f"{exc.__name__}: {val}")
         except Exception:
             pass  # если не удаётся даже показать окно - ошибка уже в журнале
 

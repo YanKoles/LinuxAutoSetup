@@ -24,6 +24,8 @@ OK = "#42d392"
 WARN = "#f6b93b"
 ERR = "#ff6b6b"
 CLOSE_RED = "#e81123"   # цвет кнопки «закрыть» при наведении (как в Windows)
+TAB_IDLE = "#3a404c"      # фон неактивной вкладки (серый)
+TAB_IDLE_HOVER = "#474e5c"  # неактивная вкладка под курсором
 
 # ---------- шрифты по платформам ----------
 if sys.platform == "win32":
@@ -38,6 +40,7 @@ FONT = "LAS.Font"
 FONT_BOLD = "LAS.Bold"
 FONT_TITLE = "LAS.Title"
 FONT_MONO = "LAS.Mono"
+FONT_TAB = "LAS.Tab"        # крупный шрифт активной вкладки
 
 # имя шрифта -> (семейство, базовый размер, начертание)
 _FONT_SPECS: dict[str, tuple[str, int, Literal["normal", "bold"]]] = {
@@ -45,6 +48,7 @@ _FONT_SPECS: dict[str, tuple[str, int, Literal["normal", "bold"]]] = {
     FONT_BOLD: (UI_FAMILY, 10, "bold"),
     FONT_TITLE: (UI_FAMILY, 11, "bold"),
     FONT_MONO: (MONO_FAMILY, 9, "normal"),
+    FONT_TAB: (UI_FAMILY, 12, "bold"),
 }
 
 # Допустимые границы масштаба интерфейса и шаг изменения.
@@ -75,7 +79,7 @@ def bind_padding(widget: ttk.Frame, base: tuple[int, int, int, int]) -> None:
 
 # Создаёт именованные шрифты (один раз, после создания главного окна).
 # Объекты шрифтов нужно хранить: когда объект tkinter.font.Font уничтожается,
-# он удаляет и сам именованный шрифт в Tk (так ведёт себя Python 3.14).
+# он удаляет и сам именованный шрифт в Tk (так устроен модуль tkinter.font).
 _font_objects: dict[str, tkfont.Font] = {}
 
 
@@ -105,7 +109,16 @@ def set_zoom(root: tk.Misc, zoom: float) -> float:
 # поэтому пересчитываем их при каждом изменении масштаба.
 def _apply_paddings(s: ttk.Style) -> None:
     z = _zoom
-    s.configure("TNotebook.Tab", padding=(round(22 * z), round(9 * z)))
+    # Вкладки: активная - крупнее (больше отступы и шрифт, выступает вверх),
+    # неактивная - компактная. Отступы зависят от масштаба, поэтому задаются здесь.
+    s.configure("TNotebook.Tab", padding=(round(16 * z), round(5 * z)))
+    s.map("TNotebook.Tab",
+          padding=[("selected", (round(28 * z), round(10 * z)))],
+          expand=[("selected", (round(2 * z), round(4 * z), round(2 * z), 0))],
+          font=[("selected", FONT_TAB)],
+          background=[("selected", ACCENT), ("active", TAB_IDLE_HOVER)],
+          foreground=[("selected", "#ffffff"), ("active", FG)],
+          lightcolor=[("selected", ACCENT)], bordercolor=[("selected", ACCENT)])
     s.configure("TButton", padding=(round(12 * z), round(6 * z)))
     s.configure("Accent.TButton", padding=(round(26 * z), round(10 * z)))
     s.configure("TEntry", padding=round(5 * z))
@@ -132,6 +145,11 @@ def apply_theme(root: tk.Tk) -> None:
     root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
     root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
     root.option_add("*TCombobox*Listbox.font", FONT)
+    # Колесо мыши над выпадающим списком по умолчанию МЕНЯЕТ выбранное значение. При прокрутке
+    # списка функций курсор проходит над полями «СУБД» и «интервал» - и выбор незаметно сбился бы.
+    # Отключаем: значение меняется только щелчком, а колесо продолжает прокручивать список.
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        root.unbind_class("TCombobox", sequence)
 
     s = ttk.Style(root)
     s.theme_use("clam")
@@ -149,9 +167,10 @@ def apply_theme(root: tk.Tk) -> None:
     s.configure("Section.TLabel", background=BG, foreground=MUTED, font=FONT_BOLD)
 
     # Вкладки: выбранная подсвечивается акцентным цветом.
-    s.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
-    s.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, borderwidth=0, font=FONT_BOLD)
-    s.map("TNotebook.Tab", background=[("selected", ACCENT)], foreground=[("selected", "#ffffff")])
+    s.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(4, 6, 4, 0))
+    # Неактивная вкладка - маленькая и серая, активная - большая и синяя (см. _apply_paddings).
+    s.configure("TNotebook.Tab", background=TAB_IDLE, foreground=MUTED, borderwidth=0, font=FONT,
+                lightcolor=TAB_IDLE, bordercolor=BG)
 
     # Флажки (обычные и на карточках).
     for name, bg in (("TCheckbutton", BG), ("Card.TCheckbutton", PANEL)):

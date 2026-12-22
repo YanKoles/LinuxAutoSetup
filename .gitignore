@@ -1,4 +1,8 @@
-__pycache__/
-*.pyc
 # рабочие данные программы: ключи SSH, настройки, журналы
+*.pyc
+*.spec
+__pycache__/
+build/
 data/
+Logs/
+dist/
